@@ -1,35 +1,38 @@
 #include <arpa/inet.h>
-#include <atomic>
-#include <chrono>
-#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
-#include <errno.h>
 #include <error.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/epoll.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/timerfd.h>
 #include <sys/types.h>
-#include <thread>
 #include <unistd.h>
 
 typedef u_int64_t message_num;
 const int one = 1;
 int udp_sock;
 int next_hop_sock;
+time_t last_sent_token = 0;
+int timer_fd;
+
+const int RETRY_TOKEN_EVERY_NS = 200000000;
+const int MAX_EPOLL_EVENTS = 100;
+// TODO: add max msg per s
 
 struct message {
   u_int8_t type; // 'T' or 'A'
   message_num number;
 };
 
-std::atomic<bool> ack_received = false;
-std::atomic<u_int64_t> private_token = 0;
+bool ack_received = false;
+u_int64_t private_token = 0;
 
 uint16_t read_port(char *txt) {
   char *ptr;
@@ -76,9 +79,24 @@ int easy_connect(const char *host, const char *port) {
   return sfd;
 }
 
-void on_ack_received(message ack) {}
+void on_ack_received(message_num ack) {}
 
-void on_token_received(message token) {}
+void on_token_received(message_num token) {}
+
+void on_msg_received() {
+  message msg;
+  // TODO: receive message from udp_sock
+  switch (msg.type) {
+  case 'A':
+    on_ack_received(msg.number);
+    break;
+  case 'T':
+    on_token_received(msg.number);
+    break;
+  default:
+    break; // ignore
+  }
+}
 
 uint send_token(message_num token) { return 0; }
 
@@ -86,6 +104,7 @@ void sending_token() {
   ack_received = false;
   while (!ack_received) {
     send_token(private_token);
+    last_sent_token = time(NULL);
   }
 }
 
@@ -142,6 +161,69 @@ int main(int argc, char **argv) {
   sleep(5);
   // TODO: defer connect
   next_hop_sock = easy_connect(next_host_name, next_host_port);
+
+  timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
+  if (timer_fd == -1) {
+    perror("timerfd_create");
+    exit(1);
+  }
+  struct itimerspec its;
+  its.it_value.tv_sec = 0;
+  its.it_value.tv_nsec = RETRY_TOKEN_EVERY_NS;
+  its.it_interval.tv_sec = 0;
+  its.it_interval.tv_nsec = RETRY_TOKEN_EVERY_NS;
+  res = timerfd_settime(timer_fd, 0, &its, NULL);
+  if (res == -1) {
+    perror("timerfd_settime");
+    exit(1);
+  }
+
+  int epollfd = epoll_create1(0);
+  if (epollfd == -1) {
+    perror("epoll_create1");
+    exit(EXIT_FAILURE);
+  }
+  struct epoll_event ev, events[MAX_EPOLL_EVENTS];
+
+  ev.events = EPOLLIN;
+  ev.data.fd = udp_sock;
+  res = epoll_ctl(epollfd, EPOLL_CTL_ADD, udp_sock, &ev);
+  if (res == -1) {
+    perror("epoll_ctl(nl_sock)");
+    exit(1);
+  }
+  // TODO: theoretically only needed once sending token and could be deferred to
+  // avoid spurious wakeups
+  ev.events = EPOLLIN;
+  ev.data.fd = timer_fd;
+  res = epoll_ctl(epollfd, EPOLL_CTL_ADD, timer_fd, &ev);
+  if (res == -1) {
+    perror("epoll_ctl(nl_sock)");
+    exit(1);
+  }
+
+  while (1) {
+    int nfds = epoll_wait(epollfd, events, MAX_EPOLL_EVENTS, -1);
+    if (nfds == -1) {
+      perror("epoll_wait");
+      exit(1);
+    }
+    for (int n = 0; n < nfds; ++n) {
+      if (events[n].data.fd == udp_sock) {
+        on_msg_received();
+      } else if (events[n].data.fd == timer_fd) {
+        uint64_t exp;
+        read(timer_fd, &exp, sizeof(uint64_t));
+
+        time_t current_time = time(NULL);
+        double age = difftime(current_time, last_sent_token);
+        if (!ack_received && age > RETRY_TOKEN_EVERY_NS) {
+          send_token(private_token);
+          last_sent_token = time(NULL);
+        }
+      }
+    }
+  }
 
   close(udp_sock);
   close(next_hop_sock);
