@@ -38,10 +38,10 @@
         name = "token-ring-mutex";
         tag = "latest";
 
-        contents = [ app ];
+        contents = [ app pkgs.tini ];
 
         config = {
-          Entrypoint = [ "/bin/main" ];
+          Entrypoint = [ "tini" "--" "/bin/main" ];
         };
       };
 

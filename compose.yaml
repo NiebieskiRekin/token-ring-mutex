@@ -1,0 +1,33 @@
+services:
+  node-a:
+    image: token-ring-mutex:latest
+    container_name: node-a
+    command: ["5000", "172.19.0.3", "5000", "init"]
+    mem_limit: 256M
+    cpus: 1
+    networks:
+      ring: { ipv4_address: 172.19.0.2 }
+
+  node-b:
+    image: token-ring-mutex:latest
+    container_name: node-b
+    command: ["5000", "172.19.0.4", "5000"]
+    mem_limit: 256M
+    cpus: 1
+    networks:
+      ring: { ipv4_address: 172.19.0.3 }
+
+  node-c:
+    image: token-ring-mutex:latest
+    container_name: node-c
+    command: ["5000", "172.19.0.2", "5000"]
+    mem_limit: 256M
+    cpus: 1
+    networks:
+      ring: { ipv4_address: 172.19.0.4 }
+    
+
+networks:
+  ring:
+    driver: bridge
+    ipam: { config: [{ subnet: 172.19.0.0/24 }] }

@@ -1,6 +1,7 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -24,8 +25,10 @@ auto last_sent_token = std::chrono::high_resolution_clock::from_time_t(0);
 int udp_sock;
 int timer_fd;
 int res;
-struct addrinfo next_hop;
+struct addrinfo next_hop{};
 int rate_limiter_fd;
+const char *next_hostname;
+const char *next_port;
 
 constexpr auto RETRY_TOKEN_PERIOD = std::chrono::milliseconds(200);
 const int RETRY_TOKEN_EVERY_NS = 200000000;
@@ -69,7 +72,7 @@ void print_sending_token(message_num token) {
   printf("[INFO] Sending Token=%" PRIu64 "\n", token);
 }
 
-void easy_addrinfo(const char *host, const char *port, addrinfo &res1) {
+int easy_addrinfo(const char *host, const char *port, addrinfo &res1) {
   memset(&res1, 0, sizeof(res1));
   struct addrinfo hints;
   struct addrinfo *result;
@@ -81,18 +84,20 @@ void easy_addrinfo(const char *host, const char *port, addrinfo &res1) {
   hints.ai_protocol = 0;
 
   int s = getaddrinfo(host, port, &hints, &result);
-  if (s != 0) {
-    fprintf(stderr, "getaddrinfo: %s\n", gai_strerror(s));
-    exit(EXIT_FAILURE);
-  }
-
-  // assume first one is ok - sending blind anyway
+  // assume first one is ok - sending blind anyway.
+  // Termporary errors are solved by retries
   res1 = *result;
   freeaddrinfo(result);
+  return s;
 }
 
 void send_ack(message_num ack) {
   message msg{'A', ack};
+  if (next_hop.ai_addr == 0) {
+    if (easy_addrinfo(next_hostname, next_port, next_hop) != 0) {
+      return;
+    }
+  }
   sendto(udp_sock, &msg, message_len, O_NONBLOCK, next_hop.ai_addr,
          next_hop.ai_addrlen);
   print_sending_ack(ack);
@@ -138,6 +143,11 @@ void critical_section() {};
 void send_token(message_num token) {
   if (egress_tokens_count <= 0) {
     return;
+  }
+  if (next_hop.ai_addr == 0) {
+    if (easy_addrinfo(next_hostname, next_port, next_hop) != 0) {
+      return;
+    }
   }
   egress_tokens_count--;
   message msg{'T', token};
@@ -252,9 +262,9 @@ void init_rate_limiter() {
     exit(1);
   }
   struct itimerspec its;
-  its.it_value.tv_sec = 1;
+  its.it_value.tv_sec = 2;
   its.it_value.tv_nsec = 0;
-  its.it_interval.tv_sec = 1;
+  its.it_interval.tv_sec = 2;
   its.it_interval.tv_nsec = 0;
   res = timerfd_settime(rate_limiter_fd, 0, &its, NULL);
   if (res == -1) {
@@ -273,12 +283,14 @@ int main(int argc, char **argv) {
           "[--init]",
           argv[0]);
   // any non-empty falue for the last arg is treated as --init
+  next_hostname = argv[2];
+  next_port = argv[3];
   const bool is_init = (argc == 5);
 
   printf("[INFO] Starting service...\n");
   udp_sock = setup_listen_sock(read_port(argv[1]));
 
-  easy_addrinfo(argv[2], argv[3], next_hop);
+  easy_addrinfo(next_hostname, next_port, next_hop);
   init_timer();
   init_rate_limiter();
 
