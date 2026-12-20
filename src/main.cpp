@@ -51,7 +51,7 @@ uint16_t read_port(char *txt) {
 void print_ipv4(const sockaddr_in &ca, const message &msg) {
   char ip_str[INET_ADDRSTRLEN];
   inet_ntop(AF_INET, &ca, ip_str, INET_ADDRSTRLEN);
-  printf("[INFO] received %hhu %" PRIu64 " from %s\n", msg.type, msg.number,
+  printf("[INFO] received %c %" PRIu64 " from %s\n", msg.type, msg.number,
          ip_str);
 }
 void print_ack_received() { printf("[INFO] ACK received\n"); }
