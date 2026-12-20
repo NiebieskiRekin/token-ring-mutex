@@ -25,11 +25,14 @@ int udp_sock;
 int timer_fd;
 int res;
 struct addrinfo next_hop;
+int rate_limiter_fd;
 
 constexpr auto RETRY_TOKEN_PERIOD = std::chrono::milliseconds(200);
 const int RETRY_TOKEN_EVERY_NS = 200000000;
 const int MAX_EPOLL_EVENTS = 100;
-// TODO: add max msg per s
+
+uint64_t EGRESS_TOKENS_PER_S = 2;
+uint64_t egress_tokens_count = 2;
 
 int epollfd;
 struct epoll_event ev, events[MAX_EPOLL_EVENTS];
@@ -133,6 +136,10 @@ void on_ack_received(message_num ack) {
 void critical_section() {};
 
 void send_token(message_num token) {
+  if (egress_tokens_count <= 0) {
+    return;
+  }
+  egress_tokens_count--;
   message msg{'T', token};
   sendto(udp_sock, &msg, message_len, O_NONBLOCK, next_hop.ai_addr,
          next_hop.ai_addrlen);
@@ -238,6 +245,24 @@ void init_timer() {
   }
 }
 
+void init_rate_limiter() {
+  rate_limiter_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
+  if (rate_limiter_fd == -1) {
+    perror("timerfd_create");
+    exit(1);
+  }
+  struct itimerspec its;
+  its.it_value.tv_sec = 1;
+  its.it_value.tv_nsec = 0;
+  its.it_interval.tv_sec = 1;
+  its.it_interval.tv_nsec = 0;
+  res = timerfd_settime(rate_limiter_fd, 0, &its, NULL);
+  if (res == -1) {
+    perror("timerfd_settime");
+    exit(1);
+  }
+}
+
 int main(int argc, char **argv) {
   setbuf(stdout, NULL);
   setbuf(stderr, NULL);
@@ -255,6 +280,7 @@ int main(int argc, char **argv) {
 
   easy_addrinfo(argv[2], argv[3], next_hop);
   init_timer();
+  init_rate_limiter();
 
   epollfd = epoll_create1(0);
   if (epollfd == -1) {
@@ -267,6 +293,14 @@ int main(int argc, char **argv) {
   res = epoll_ctl(epollfd, EPOLL_CTL_ADD, udp_sock, &ev);
   if (res == -1) {
     perror("epoll_ctl(udp_sock)");
+    exit(1);
+  }
+
+  ev.events = EPOLLIN;
+  ev.data.fd = rate_limiter_fd;
+  res = epoll_ctl(epollfd, EPOLL_CTL_ADD, rate_limiter_fd, &ev);
+  if (res == -1) {
+    perror("epoll_ctl(rate_limiter_fd,add)");
     exit(1);
   }
 
@@ -290,6 +324,8 @@ int main(int argc, char **argv) {
         if (!ack_received && (current - last_sent_token) > RETRY_TOKEN_PERIOD) {
           send_token(private_token);
         }
+      } else if (events[n].data.fd == rate_limiter_fd) {
+        egress_tokens_count = EGRESS_TOKENS_PER_S;
       }
     }
   }
