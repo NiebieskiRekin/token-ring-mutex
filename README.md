@@ -17,15 +17,15 @@ nix develop
 
 Konfiguracja środowiska budowania
 ```bash
-meson setup build
+meson setup builddir
 ```
 
 Kompilacja
 ```bash
-meson compile -C build
+meson compile -C builddir
 ```
 
 Uruchomienie
 ```bash
-build/main
+builddir/main
 ```

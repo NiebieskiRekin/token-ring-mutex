@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "(gdb) main",
+      "type": "lldb",
+      "request": "launch",
+      "program": "${workspaceFolder}/builddir/main",
+      "args": [
+
+      ],
+      "cwd": "${workspaceFolder}",
+    }
+  ]
+}
