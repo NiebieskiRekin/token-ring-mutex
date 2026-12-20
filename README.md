@@ -27,5 +27,5 @@ meson compile -C builddir
 
 Uruchomienie
 ```bash
-builddir/main
+builddir/main <listen_port> <next_host_name_or_ipv4> <next_host_port> [--init]
 ```

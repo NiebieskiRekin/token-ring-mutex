@@ -5,4 +5,6 @@ project('token-ring-mutex', 'cpp',
 
 executable('main',
            'src/main.cpp',
-           link_args: ['-static-libstdc++'])
+           link_args: ['-static-libstdc++'],
+           install: true,
+           install_dir: 'bin')

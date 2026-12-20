@@ -42,3 +42,4 @@ cmake-build-debug/
 bin/
 out/
 CMakeSettings.json
+result
