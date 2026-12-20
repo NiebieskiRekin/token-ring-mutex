@@ -18,10 +18,10 @@
 typedef u_int64_t message_num;
 const int one = 1;
 int udp_sock;
-int next_hop_sock;
 time_t last_sent_token = 0;
 int timer_fd;
 int res;
+struct addrinfo next_hop;
 
 const int RETRY_TOKEN_EVERY_NS = 200000000;
 const int MAX_EPOLL_EVENTS = 100;
@@ -34,6 +34,7 @@ struct message {
   u_int8_t type; // 'T' or 'A'
   message_num number;
 };
+constexpr size_t message_len = sizeof(message);
 
 bool ack_received = false;
 u_int64_t private_token = 0;
@@ -46,7 +47,8 @@ uint16_t read_port(char *txt) {
   return port;
 }
 
-int easy_connect(const char *host, const char *port) {
+void easy_addrinfo(const char *host, const char *port, addrinfo &res1) {
+  memset(&res1, 0, sizeof(res1));
   int sfd, s;
   struct addrinfo hints;
   struct addrinfo *result, *rp;
@@ -63,27 +65,16 @@ int easy_connect(const char *host, const char *port) {
     exit(EXIT_FAILURE);
   }
 
-  for (rp = result; rp != NULL; rp = rp->ai_next) {
-    sfd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
-    if (sfd == -1)
-      continue;
-
-    if (connect(sfd, rp->ai_addr, rp->ai_addrlen) != -1)
-      break;
-
-    close(sfd);
-  }
-
+  // assume first one is ok - sending blind anyway
+  res1 = *result;
   freeaddrinfo(result);
-
-  if (rp == NULL) {
-    error(1, 0, "Failed to connect");
-  }
-
-  return sfd;
 }
 
-uint send_ack(message_num ack) { return 0; }
+void send_ack(message_num ack) {
+  message msg{'A', ack};
+  sendto(udp_sock, &msg, message_len, O_NONBLOCK, next_hop.ai_addr,
+         next_hop.ai_addrlen);
+}
 
 void enqueue_timer() {
   ev.events = EPOLLIN;
@@ -116,12 +107,16 @@ void on_ack_received(message_num ack) {
 
 void critical_section() {};
 
-uint send_token(message_num token) { return 0; }
+void send_token(message_num token) {
+  message msg{'T', token};
+  sendto(udp_sock, &msg, message_len, O_NONBLOCK, next_hop.ai_addr,
+         next_hop.ai_addrlen);
+  last_sent_token = time(NULL);
+}
 
 void sending_token() {
   ack_received = false;
   send_token(private_token);
-  last_sent_token = time(NULL);
   enqueue_timer();
 }
 
@@ -142,7 +137,13 @@ void on_token_received(message_num token) {
 
 void on_msg_received() {
   message msg;
-  // TODO: receive message from udp_sock
+  struct sockaddr ca;
+  socklen_t sl = sizeof(ca);
+  int n = recvfrom(udp_sock, &msg, message_len, 0, &ca, &sl);
+  // sender address is not checked, it is not relevant
+  if (n != message_len)
+    return; // invalid messages are ignored
+
   switch (msg.type) {
   case 'A':
     on_ack_received(msg.number);
@@ -213,18 +214,13 @@ int main(int argc, char **argv) {
           "Usage: %s <listen_port> <next_host_name_or_ipv4> <next_host_port> "
           "[--init]",
           argv[0]);
-  const auto listen_port = read_port(argv[1]);
-  const auto next_host_name = argv[2];
-  const auto next_host_port = argv[3];
-  const bool init = (argc == 5);
+  // any non-empty falue for the last arg is treated as --init
+  const bool is_init = (argc == 5);
 
   printf("[INFO] Starting service...\n");
-  udp_sock = setup_listen_sock(listen_port);
+  udp_sock = setup_listen_sock(read_port(argv[1]));
 
-  sleep(5);
-  // TODO: defer connect
-  next_hop_sock = easy_connect(next_host_name, next_host_port);
-
+  easy_addrinfo(argv[2], argv[3], next_hop);
   init_timer();
 
   epollfd = epoll_create1(0);
@@ -240,6 +236,9 @@ int main(int argc, char **argv) {
     perror("epoll_ctl(udp_sock)");
     exit(1);
   }
+
+  if (is_init)
+    init();
 
   while (1) {
     int nfds = epoll_wait(epollfd, events, MAX_EPOLL_EVENTS, -1);
@@ -258,12 +257,10 @@ int main(int argc, char **argv) {
         double age = difftime(current_time, last_sent_token);
         if (!ack_received && age > RETRY_TOKEN_EVERY_NS) {
           send_token(private_token);
-          last_sent_token = time(NULL);
         }
       }
     }
   }
 
   close(udp_sock);
-  close(next_hop_sock);
 }
