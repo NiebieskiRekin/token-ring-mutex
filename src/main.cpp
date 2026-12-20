@@ -21,10 +21,14 @@ int udp_sock;
 int next_hop_sock;
 time_t last_sent_token = 0;
 int timer_fd;
+int res;
 
 const int RETRY_TOKEN_EVERY_NS = 200000000;
 const int MAX_EPOLL_EVENTS = 100;
 // TODO: add max msg per s
+
+int epollfd;
+struct epoll_event ev, events[MAX_EPOLL_EVENTS];
 
 struct message {
   u_int8_t type; // 'T' or 'A'
@@ -79,9 +83,62 @@ int easy_connect(const char *host, const char *port) {
   return sfd;
 }
 
-void on_ack_received(message_num ack) {}
+uint send_ack(message_num ack) { return 0; }
 
-void on_token_received(message_num token) {}
+void enqueue_timer() {
+  ev.events = EPOLLIN;
+  ev.data.fd = timer_fd;
+  res = epoll_ctl(epollfd, EPOLL_CTL_ADD, timer_fd, &ev);
+  if (res == -1) {
+    perror("epoll_ctl(timer_fd)");
+    exit(1);
+  }
+}
+
+void dequeue_timer() {
+  ev.events = EPOLLIN;
+  ev.data.fd = timer_fd;
+  res = epoll_ctl(epollfd, EPOLL_CTL_DEL, timer_fd, &ev);
+  if (res == -1) {
+    perror("epoll_ctl(timer_fd)");
+    exit(1);
+  }
+}
+
+void on_ack_received(message_num ack) {
+  if (ack == private_token) {
+    ack_received = true;
+  } else if (ack > private_token) {
+    ack_received = true;
+    send_ack(ack);
+  }
+}
+
+void critical_section() {};
+
+uint send_token(message_num token) { return 0; }
+
+void sending_token() {
+  ack_received = false;
+  send_token(private_token);
+  last_sent_token = time(NULL);
+  enqueue_timer();
+}
+
+void on_token_received(message_num token) {
+  if (token <= private_token) {
+    return;
+  }
+
+  ack_received = true;
+  dequeue_timer();
+  send_ack(token);
+
+  critical_section();
+
+  private_token = token + 1;
+  sending_token();
+}
 
 void on_msg_received() {
   message msg;
@@ -98,32 +155,21 @@ void on_msg_received() {
   }
 }
 
-uint send_token(message_num token) { return 0; }
-
-void sending_token() {
-  ack_received = false;
-  while (!ack_received) {
-    send_token(private_token);
-    last_sent_token = time(NULL);
-  }
-}
-
 void init() {
   private_token = 1;
   sending_token();
 }
 
 int setup_listen_sock(uint16_t listen_port) {
-  int res;
   int udp_sock = socket(PF_INET, SOCK_DGRAM, 0);
   if (udp_sock < 0) {
-    perror("socket(UDP)");
+    perror("socket(udp_sock)");
     exit(1);
   }
 
   res = setsockopt(udp_sock, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
   if (res == -1) {
-    perror("setsockopt(UDP SO_REUSEADDR)");
+    perror("setsockopt(udp_sock SO_REUSEADDR)");
     exit(1);
   }
 
@@ -134,16 +180,33 @@ int setup_listen_sock(uint16_t listen_port) {
   la.sin_addr.s_addr = htonl(INADDR_ANY);
 
   if (bind(udp_sock, (struct sockaddr *)&la, sizeof(la)) < 0) {
-    perror("bind(UDP)");
+    perror("bind(udp_sock)");
     exit(1);
   }
   return udp_sock;
 }
 
+void init_timer() {
+  timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
+  if (timer_fd == -1) {
+    perror("timerfd_create");
+    exit(1);
+  }
+  struct itimerspec its;
+  its.it_value.tv_sec = 0;
+  its.it_value.tv_nsec = RETRY_TOKEN_EVERY_NS;
+  its.it_interval.tv_sec = 0;
+  its.it_interval.tv_nsec = RETRY_TOKEN_EVERY_NS;
+  res = timerfd_settime(timer_fd, 0, &its, NULL);
+  if (res == -1) {
+    perror("timerfd_settime");
+    exit(1);
+  }
+}
+
 int main(int argc, char **argv) {
   setbuf(stdout, NULL);
   setbuf(stderr, NULL);
-  int res;
 
   if (argc < 4 || argc > 5)
     error(1, 0,
@@ -162,43 +225,19 @@ int main(int argc, char **argv) {
   // TODO: defer connect
   next_hop_sock = easy_connect(next_host_name, next_host_port);
 
-  timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
-  if (timer_fd == -1) {
-    perror("timerfd_create");
-    exit(1);
-  }
-  struct itimerspec its;
-  its.it_value.tv_sec = 0;
-  its.it_value.tv_nsec = RETRY_TOKEN_EVERY_NS;
-  its.it_interval.tv_sec = 0;
-  its.it_interval.tv_nsec = RETRY_TOKEN_EVERY_NS;
-  res = timerfd_settime(timer_fd, 0, &its, NULL);
-  if (res == -1) {
-    perror("timerfd_settime");
-    exit(1);
-  }
+  init_timer();
 
-  int epollfd = epoll_create1(0);
+  epollfd = epoll_create1(0);
   if (epollfd == -1) {
     perror("epoll_create1");
     exit(EXIT_FAILURE);
   }
-  struct epoll_event ev, events[MAX_EPOLL_EVENTS];
 
   ev.events = EPOLLIN;
   ev.data.fd = udp_sock;
   res = epoll_ctl(epollfd, EPOLL_CTL_ADD, udp_sock, &ev);
   if (res == -1) {
-    perror("epoll_ctl(nl_sock)");
-    exit(1);
-  }
-  // TODO: theoretically only needed once sending token and could be deferred to
-  // avoid spurious wakeups
-  ev.events = EPOLLIN;
-  ev.data.fd = timer_fd;
-  res = epoll_ctl(epollfd, EPOLL_CTL_ADD, timer_fd, &ev);
-  if (res == -1) {
-    perror("epoll_ctl(nl_sock)");
+    perror("epoll_ctl(udp_sock)");
     exit(1);
   }
 
