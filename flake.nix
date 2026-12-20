@@ -41,7 +41,7 @@
         contents = [ app pkgs.tini ];
 
         config = {
-          Entrypoint = [ "tini" "--" "/bin/main" ];
+          Entrypoint = [ "${pkgs.tini}/bin/tini" "-g" "--" "/bin/main" ];
         };
       };
 
