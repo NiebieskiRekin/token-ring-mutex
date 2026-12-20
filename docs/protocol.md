@@ -5,6 +5,6 @@ Jako argumenty wywołania:
 - nr portu -||- - uint16
 - czy inicuje jako P0 - jak dowolny niepusty string to tak, sugeruję jako konwencję `--init`
 W kwestii wymiany komunikatów (2 typy):
-- `T (1 byte) + htonll(uint64)`
-- `A (1 byte) + htonll(uint64)`
-(Network - Most Significant Byte first)
+- `T (1 byte) + uint64`
+- `A (1 byte) + uint64`
+(Least Significant Byte first)
