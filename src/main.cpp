@@ -49,9 +49,8 @@ uint16_t read_port(char *txt) {
 
 void easy_addrinfo(const char *host, const char *port, addrinfo &res1) {
   memset(&res1, 0, sizeof(res1));
-  int sfd, s;
   struct addrinfo hints;
-  struct addrinfo *result, *rp;
+  struct addrinfo *result;
 
   memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_UNSPEC;
@@ -59,7 +58,7 @@ void easy_addrinfo(const char *host, const char *port, addrinfo &res1) {
   hints.ai_flags = 0;
   hints.ai_protocol = 0;
 
-  s = getaddrinfo(host, port, &hints, &result);
+  int s = getaddrinfo(host, port, &hints, &result);
   if (s != 0) {
     fprintf(stderr, "getaddrinfo: %s\n", gai_strerror(s));
     exit(EXIT_FAILURE);
@@ -250,8 +249,10 @@ int main(int argc, char **argv) {
       if (events[n].data.fd == udp_sock) {
         on_msg_received();
       } else if (events[n].data.fd == timer_fd) {
-        uint64_t exp;
-        read(timer_fd, &exp, sizeof(uint64_t));
+        uint64_t _exp;
+        ssize_t s = read(timer_fd, &_exp, sizeof(uint64_t));
+        if (s != sizeof(uint64_t))
+          error(1, 0, "read");
 
         time_t current_time = time(NULL);
         double age = difftime(current_time, last_sent_token);
