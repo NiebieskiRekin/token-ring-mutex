@@ -1,4 +1,5 @@
 #include <arpa/inet.h>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -69,7 +70,7 @@ void easy_addrinfo(const char *host, const char *port, addrinfo &res1) {
   struct addrinfo *result;
 
   memset(&hints, 0, sizeof(hints));
-  hints.ai_family = AF_UNSPEC;
+  hints.ai_family = AF_INET;
   hints.ai_socktype = SOCK_DGRAM;
   hints.ai_flags = 0;
   hints.ai_protocol = 0;
@@ -97,17 +98,21 @@ void enqueue_timer() {
   ev.data.fd = timer_fd;
   res = epoll_ctl(epollfd, EPOLL_CTL_ADD, timer_fd, &ev);
   if (res == -1) {
-    perror("epoll_ctl(timer_fd)");
+    if (errno == EEXIST) {
+      return;
+    }
+    perror("epoll_ctl(timer_fd,add)");
     exit(1);
   }
 }
 
 void dequeue_timer() {
-  ev.events = EPOLLIN;
-  ev.data.fd = timer_fd;
-  res = epoll_ctl(epollfd, EPOLL_CTL_DEL, timer_fd, &ev);
+  res = epoll_ctl(epollfd, EPOLL_CTL_DEL, timer_fd, NULL);
   if (res == -1) {
-    perror("epoll_ctl(timer_fd)");
+    if (errno == ENOENT) {
+      return;
+    }
+    perror("epoll_ctl(timer_fd,del)");
     exit(1);
   }
 }
@@ -144,8 +149,11 @@ void on_token_received(message_num token) {
     return;
   }
 
-  ack_received = true;
-  dequeue_timer();
+  if (!ack_received) {
+    ack_received = true;
+    dequeue_timer();
+  }
+
   print_token_received();
   send_ack(token);
 
