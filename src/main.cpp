@@ -1,7 +1,6 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <chrono>
-#include <csignal>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -22,7 +21,7 @@
 
 typedef u_int64_t message_num;
 const int one = 1;
-auto last_sent_token = std::chrono::high_resolution_clock::from_time_t(0);
+auto last_sent_token = std::chrono::steady_clock::now();
 int udp_sock;
 int timer_fd;
 int res;
@@ -155,7 +154,7 @@ void on_ack_received(message_num ack) {
 void critical_section() {};
 
 void send_token(message_num token) {
-  if (egress_tokens_count <= 0) {
+  if (egress_tokens_count == 0) {
     return;
   }
   if (next_hop.sin_addr.s_addr == 0) {
@@ -167,7 +166,7 @@ void send_token(message_num token) {
   message msg{'T', token};
   sendto(udp_sock, &msg, message_len, 0,
          reinterpret_cast<sockaddr *>(&next_hop), sizeof(next_hop));
-  last_sent_token = std::chrono::high_resolution_clock::now();
+  last_sent_token = std::chrono::steady_clock::now();
   print_sending_token(token);
 }
 
@@ -252,7 +251,7 @@ int setup_listen_sock(uint16_t listen_port) {
 }
 
 void init_timer() {
-  timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
+  timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
   if (timer_fd == -1) {
     perror("timerfd_create");
     exit(1);
@@ -270,15 +269,15 @@ void init_timer() {
 }
 
 void init_rate_limiter() {
-  rate_limiter_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
+  rate_limiter_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
   if (rate_limiter_fd == -1) {
     perror("timerfd_create");
     exit(1);
   }
   struct itimerspec its;
-  its.it_value.tv_sec = 2;
+  its.it_value.tv_sec = 1;
   its.it_value.tv_nsec = 0;
-  its.it_interval.tv_sec = 2;
+  its.it_interval.tv_sec = 1;
   its.it_interval.tv_nsec = 0;
   res = timerfd_settime(rate_limiter_fd, 0, &its, NULL);
   if (res == -1) {
@@ -344,15 +343,23 @@ int main(int argc, char **argv) {
       if (events[n].data.fd == udp_sock) {
         on_msg_received();
       } else if (events[n].data.fd == timer_fd) {
-        // uint64_t _exp;
-        // read(timer_fd, &_exp, sizeof(uint64_t));
+        uint64_t _exp;
+        read(timer_fd, &_exp, sizeof(uint64_t));
 
-        auto current = std::chrono::high_resolution_clock::now();
+        auto current = std::chrono::steady_clock::now();
         if (!ack_received && (current - last_sent_token) > RETRY_TOKEN_PERIOD) {
           send_token(private_token);
         }
       } else if (events[n].data.fd == rate_limiter_fd) {
-        egress_tokens_count = EGRESS_TOKENS_PER_S;
+        uint64_t expirations;
+
+        ssize_t s = read(rate_limiter_fd, &expirations, sizeof(expirations));
+
+        if (s == sizeof(expirations)) {
+          egress_tokens_count = EGRESS_TOKENS_PER_S;
+        } else if (s < 0 && errno != EAGAIN) {
+          perror("read(timerfd)");
+        }
       }
     }
   }
