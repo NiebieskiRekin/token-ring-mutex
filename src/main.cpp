@@ -1,6 +1,7 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -25,7 +26,7 @@ auto last_sent_token = std::chrono::high_resolution_clock::from_time_t(0);
 int udp_sock;
 int timer_fd;
 int res;
-struct addrinfo next_hop{};
+struct sockaddr_in next_hop;
 int rate_limiter_fd;
 const char *next_hostname;
 const char *next_port;
@@ -72,34 +73,47 @@ void print_sending_token(message_num token) {
   printf("[INFO] Sending Token=%" PRIu64 "\n", token);
 }
 
-int easy_addrinfo(const char *host, const char *port, addrinfo &res1) {
-  memset(&res1, 0, sizeof(res1));
-  struct addrinfo hints;
-  struct addrinfo *result;
-
-  memset(&hints, 0, sizeof(hints));
+int easy_addrinfo(const char *host, const char *port,
+                  sockaddr_in &destination) {
+  addrinfo hints{};
   hints.ai_family = AF_INET;
   hints.ai_socktype = SOCK_DGRAM;
-  hints.ai_flags = 0;
-  hints.ai_protocol = 0;
+  hints.ai_protocol = IPPROTO_UDP;
+
+  addrinfo *result = nullptr;
 
   int s = getaddrinfo(host, port, &hints, &result);
-  // assume first one is ok - sending blind anyway.
-  // Termporary errors are solved by retries
-  res1 = *result;
+
+  if (s != 0) {
+    fprintf(stderr, "[WARN] getaddrinfo(%s): %s\n", host, gai_strerror(s));
+    return false;
+  }
+
+  int found = 0;
+
+  for (addrinfo *rp = result; rp != nullptr; rp = rp->ai_next) {
+    if (rp->ai_family == AF_INET && rp->ai_addrlen >= sizeof(sockaddr_in)) {
+
+      memcpy(&destination, rp->ai_addr, sizeof(sockaddr_in));
+      found = 1;
+      break;
+    }
+  }
+
   freeaddrinfo(result);
-  return s;
+
+  return found;
 }
 
 void send_ack(message_num ack) {
   message msg{'A', ack};
-  if (next_hop.ai_addr == 0) {
-    if (easy_addrinfo(next_hostname, next_port, next_hop) != 0) {
+  if (next_hop.sin_addr.s_addr == 0) {
+    if (!easy_addrinfo(next_hostname, next_port, next_hop)) {
       return;
     }
   }
-  sendto(udp_sock, &msg, message_len, O_NONBLOCK, next_hop.ai_addr,
-         next_hop.ai_addrlen);
+  sendto(udp_sock, &msg, message_len, 0,
+         reinterpret_cast<sockaddr *>(&next_hop), sizeof(next_hop));
   print_sending_ack(ack);
 }
 
@@ -144,15 +158,15 @@ void send_token(message_num token) {
   if (egress_tokens_count <= 0) {
     return;
   }
-  if (next_hop.ai_addr == 0) {
-    if (easy_addrinfo(next_hostname, next_port, next_hop) != 0) {
+  if (next_hop.sin_addr.s_addr == 0) {
+    if (!easy_addrinfo(next_hostname, next_port, next_hop)) {
       return;
     }
   }
   egress_tokens_count--;
   message msg{'T', token};
-  sendto(udp_sock, &msg, message_len, O_NONBLOCK, next_hop.ai_addr,
-         next_hop.ai_addrlen);
+  sendto(udp_sock, &msg, message_len, 0,
+         reinterpret_cast<sockaddr *>(&next_hop), sizeof(next_hop));
   last_sent_token = std::chrono::high_resolution_clock::now();
   print_sending_token(token);
 }
@@ -276,6 +290,7 @@ void init_rate_limiter() {
 int main(int argc, char **argv) {
   setbuf(stdout, NULL);
   setbuf(stderr, NULL);
+  memset(&next_hop, 0, sizeof(next_hop));
 
   if (argc < 4 || argc > 5)
     error(1, 0,
