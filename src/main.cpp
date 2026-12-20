@@ -1,5 +1,6 @@
 #include <arpa/inet.h>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -19,12 +20,13 @@
 
 typedef u_int64_t message_num;
 const int one = 1;
+auto last_sent_token = std::chrono::high_resolution_clock::from_time_t(0);
 int udp_sock;
-time_t last_sent_token = 0;
 int timer_fd;
 int res;
 struct addrinfo next_hop;
 
+constexpr auto RETRY_TOKEN_PERIOD = std::chrono::milliseconds(200);
 const int RETRY_TOKEN_EVERY_NS = 200000000;
 const int MAX_EPOLL_EVENTS = 100;
 // TODO: add max msg per s
@@ -134,7 +136,7 @@ void send_token(message_num token) {
   message msg{'T', token};
   sendto(udp_sock, &msg, message_len, O_NONBLOCK, next_hop.ai_addr,
          next_hop.ai_addrlen);
-  last_sent_token = time(NULL);
+  last_sent_token = std::chrono::high_resolution_clock::now();
   print_sending_token(token);
 }
 
@@ -281,14 +283,11 @@ int main(int argc, char **argv) {
       if (events[n].data.fd == udp_sock) {
         on_msg_received();
       } else if (events[n].data.fd == timer_fd) {
-        uint64_t _exp;
-        ssize_t s = read(timer_fd, &_exp, sizeof(uint64_t));
-        if (s != sizeof(uint64_t))
-          error(1, 0, "read");
+        // uint64_t _exp;
+        // read(timer_fd, &_exp, sizeof(uint64_t));
 
-        time_t current_time = time(NULL);
-        double age = difftime(current_time, last_sent_token);
-        if (!ack_received && age > RETRY_TOKEN_EVERY_NS) {
+        auto current = std::chrono::high_resolution_clock::now();
+        if (!ack_received && (current - last_sent_token) > RETRY_TOKEN_PERIOD) {
           send_token(private_token);
         }
       }
