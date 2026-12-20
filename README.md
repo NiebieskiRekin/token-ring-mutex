@@ -17,15 +17,15 @@ nix develop
 
 Konfiguracja środowiska budowania
 ```bash
-meson setup build/meson-x86_64 --native-file build/x86_64/conan_meson_native.ini
+meson setup build
 ```
 
 Kompilacja
 ```bash
-meson compile -C build/meson-x86_64
+meson compile -C build
 ```
 
 Uruchomienie
 ```bash
-build/meson-x86_64/main
+build/main
 ```
