@@ -6,6 +6,7 @@
 #include <ctime>
 #include <error.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/epoll.h>
@@ -47,6 +48,21 @@ uint16_t read_port(char *txt) {
   return port;
 }
 
+void print_ipv4(const sockaddr_in &ca, const message &msg) {
+  char ip_str[INET_ADDRSTRLEN];
+  inet_ntop(AF_INET, &ca, ip_str, INET_ADDRSTRLEN);
+  printf("[INFO] received %hhu %" PRIu64 " from %s\n", msg.type, msg.number,
+         ip_str);
+}
+void print_ack_received() { printf("[INFO] ACK received\n"); }
+void print_token_received() { printf("[INFO] Token received\n"); }
+void print_sending_ack(message_num ack) {
+  printf("[INFO] Sending ACK=%" PRIu64 "\n", ack);
+}
+void print_sending_token(message_num token) {
+  printf("[INFO] Sending Token=%" PRIu64 "\n", token);
+}
+
 void easy_addrinfo(const char *host, const char *port, addrinfo &res1) {
   memset(&res1, 0, sizeof(res1));
   struct addrinfo hints;
@@ -73,6 +89,7 @@ void send_ack(message_num ack) {
   message msg{'A', ack};
   sendto(udp_sock, &msg, message_len, O_NONBLOCK, next_hop.ai_addr,
          next_hop.ai_addrlen);
+  print_sending_ack(ack);
 }
 
 void enqueue_timer() {
@@ -98,8 +115,10 @@ void dequeue_timer() {
 void on_ack_received(message_num ack) {
   if (ack == private_token) {
     ack_received = true;
+    print_ack_received();
   } else if (ack > private_token) {
     ack_received = true;
+    print_ack_received();
     send_ack(ack);
   }
 }
@@ -111,6 +130,7 @@ void send_token(message_num token) {
   sendto(udp_sock, &msg, message_len, O_NONBLOCK, next_hop.ai_addr,
          next_hop.ai_addrlen);
   last_sent_token = time(NULL);
+  print_sending_token(token);
 }
 
 void sending_token() {
@@ -126,6 +146,7 @@ void on_token_received(message_num token) {
 
   ack_received = true;
   dequeue_timer();
+  print_token_received();
   send_ack(token);
 
   critical_section();
@@ -136,12 +157,14 @@ void on_token_received(message_num token) {
 
 void on_msg_received() {
   message msg;
-  struct sockaddr ca;
+  struct sockaddr_in ca;
   socklen_t sl = sizeof(ca);
-  int n = recvfrom(udp_sock, &msg, message_len, 0, &ca, &sl);
-  // sender address is not checked, it is not relevant
+  int n = recvfrom(udp_sock, &msg, message_len, 0, (sockaddr *)&ca, &sl);
+
   if (n != message_len)
     return; // invalid messages are ignored
+
+  print_ipv4(ca, msg);
 
   switch (msg.type) {
   case 'A':
@@ -156,6 +179,7 @@ void on_msg_received() {
 }
 
 void init() {
+  printf("[INFO] Running as init\n");
   private_token = 1;
   sending_token();
 }
